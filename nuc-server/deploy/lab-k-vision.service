@@ -1,0 +1,22 @@
+# Install as a systemd USER service so PulseAudio/PipeWire Bluetooth A2DP sink is accessible:
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/lab-k-vision.service ~/.config/systemd/user/
+#   sudo loginctl enable-linger $USER
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now lab-k-vision.service
+
+[Unit]
+Description=Lab-K Vision Door Counter & Chime Server
+After=network-online.target sound.target pulseaudio.service pipewire-pulse.service
+Wants=pulseaudio.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/lab-k-vision/nuc-server
+ExecStart=%h/lab-k-vision/nuc-server/.venv/bin/python -m app.main
+Restart=always
+RestartSec=3
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

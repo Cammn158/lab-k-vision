@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Runtime data & models
+nuc-server/data/
+nuc-server/models/
+*.db
+*.db-journal
+*.db-wal
+*.pt
+*.onnx
+*_openvino_model/
+
+# PlatformIO
+firmware-core2/.pio/
+firmware-core2/.vscode/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+*.log

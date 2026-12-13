@@ -1,0 +1,5 @@
+# Pin /dev/m5_door exclusively to M5 #1 Core2 (CH9102 serial 586A005906)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d4", ATTRS{serial}=="586A005906", SYMLINK+="m5_door", OWNER="aclab", GROUP="dialout", MODE="0660"
+
+# Ensure user aclab always owns V4L2 camera nodes even across udevadm trigger / USB replug
+SUBSYSTEM=="video4linux", OWNER="aclab", GROUP="video", MODE="0660"

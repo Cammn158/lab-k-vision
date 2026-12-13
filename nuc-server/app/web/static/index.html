@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lab-K Vision — Tailscale Control</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #2ea043;
+      --blue: #1f6feb;
+      --amber: #d29922;
+      --red: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; display: grid; gap: 16px; }
+    .header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px 18px;
+    }
+    .header h1 { margin: 0; font-size: 1.15rem; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; }
+    .badge {
+      font-size: 0.76rem; padding: 4px 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: #21262d; color: var(--muted);
+    }
+    .badge.ok { border-color: var(--green); color: #56d364; }
+    .badge.err { border-color: var(--red); color: #ff7b72; }
+    .grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 16px; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .card h2 { margin: 0; font-size: 0.98rem; color: var(--muted); font-weight: 600; }
+    .count-box {
+      display: flex; align-items: baseline; justify-content: space-between;
+      padding: 10px 14px; background: #0d1117; border-radius: 8px; border: 1px solid var(--border);
+    }
+    .count-num { font-size: 2.6rem; font-weight: 700; line-height: 1; }
+    .mode-pill { font-weight: 700; padding: 6px 12px; border-radius: 8px; font-size: 0.85rem; }
+    .mode-NORMAL { background: rgba(46,160,67,.2); color: #56d364; border: 1px solid var(--green); }
+    .mode-MUTE { background: rgba(210,153,34,.2); color: #e3b341; border: 1px solid var(--amber); }
+    .mode-NIGHT { background: rgba(248,81,73,.2); color: #ff7b72; border: 1px solid var(--red); }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    button {
+      background: #21262d; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 0.84rem; font-weight: 600;
+    }
+    button:hover { border-color: #58a6ff; }
+    button.primary { background: var(--blue); border-color: var(--blue); }
+    button.success { background: var(--green); border-color: var(--green); }
+    button.warn { background: #9e6a03; border-color: var(--amber); }
+    button.danger { background: #b62324; border-color: var(--red); }
+    input[type="text"], input[type="file"] {
+      background: #0d1117; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 10px; font-size: 0.86rem; width: 100%;
+    }
+    .form-grid { display: grid; grid-template-columns: 1fr 1.6fr; gap: 8px; }
+    @media (max-width: 720px) { .form-grid { grid-template-columns: 1fr; } }
+    .stage {
+      position: relative; width: 100%; aspect-ratio: 4 / 3;
+      background: #010409; border: 1px solid var(--border); border-radius: 8px; overflow: hidden;
+    }
+    .stage img, .stage canvas {
+      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill;
+    }
+    .stage canvas { cursor: crosshair; touch-action: none; }
+    .stage-hint {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      color: var(--muted); font-size: 0.88rem; pointer-events: none; text-align: center; padding: 12px;
+    }
+    .slider-row { display: flex; align-items: center; gap: 10px; font-size: 0.85rem; color: var(--muted); }
+    .slider-row input { flex: 1; }
+    .log-list, .member-list {
+      max-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem;
+    }
+    .log-item, .member-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 6px 10px; border-radius: 6px; background: #0d1117; border: 1px solid #21262d;
+    }
+    .ev-ENTER { color: #56d364; }
+    .ev-EXIT { color: #58a6ff; }
+    .ev-INTRUDER { color: #ff7b72; font-weight: 700; }
+    .muted { color: var(--muted); font-size: 0.8rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <h1>Lab-K Vision v2 — aclab-1</h1>
+      <div class="badges">
+        <span id="b-cam" class="badge">CAM: --</span>
+        <span id="b-face" class="badge">FACEID: --</span>
+        <span id="b-bt" class="badge">MAIKA CR7: --</span>
+        <span id="b-door" class="badge">M5 #1 DOOR: --</span>
+        <span id="b-guard" class="badge">M5 #4 GUARD: --</span>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <h2>Cân chỉnh vạch cửa & Chiếu camera sang M5 #4</h2>
+        <div class="stage" id="stage">
+          <div class="stage-hint" id="stage-hint">Preview đang tắt để tiết kiệm CPU NUC — bấm "Bật Preview" để cân chỉnh vạch hoặc chụp FaceID</div>
+          <img id="stream-img" alt="" style="display:none;" />
+          <canvas id="line-canvas"></canvas>
+        </div>
+        <div class="btn-row">
+          <button id="btn-preview" class="primary" onclick="togglePreview()">Bật Preview</button>
+          <button onclick="flipDirection()">Đảo chiều IN / OUT</button>
+          <button class="success" onclick="saveLine()">Lưu vạch cửa</button>
+          <button onclick="postJson('/api/m5-snap', {})">Gửi ảnh -> M5 #4</button>
+          <button onclick="postJson('/api/m5-cam', {enabled: true, duration_sec: 30})">Live M5 #4 (30s)</button>
+          <span id="line-status" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Trạng thái & Điều khiển nhanh</h2>
+        <div class="count-box">
+          <div>
+            <div class="muted">SĨ SỐ TRONG LAB · Gần nhất: <strong id="last-who" style="color:var(--text);">GUEST</strong></div>
+            <div class="count-num" id="count-val">0</div>
+          </div>
+          <div id="mode-val" class="mode-pill mode-NORMAL">NORMAL</div>
+        </div>
+
+        <div class="btn-row">
+          <button class="success" onclick="setMode('NORMAL')">NORMAL</button>
+          <button class="warn" onclick="setMode('MUTE')">MUTE</button>
+          <button class="danger" onclick="setMode('NIGHT')">NIGHT ARMED</button>
+          <button onclick="postJson('/api/snooze', {seconds: 900})">Snooze 15m</button>
+        </div>
+
+        <div class="btn-row">
+          <button onclick="postJson('/api/count', {action: '+1'})">+1 Người</button>
+          <button onclick="postJson('/api/count', {action: '-1'})">-1 Người</button>
+          <button onclick="postJson('/api/count', {action: '0'})">Reset 0</button>
+          <button onclick="postJson('/api/simulate', {direction: 'ENTER'})">Giả lập VÀO</button>
+          <button onclick="postJson('/api/simulate', {direction: 'EXIT'})">Giả lập RA</button>
+        </div>
+
+        <div class="btn-row">
+          <button class="primary" onclick="postJson('/api/test-chime', {sound: 'circle_k'})">Test Chào</button>
+          <button onclick="postJson('/api/test-chime', {sound: 'exit_soft'})">Test Exit</button>
+          <button class="danger" onclick="postJson('/api/test-chime', {sound: 'siren'})">Test Siren</button>
+          <button onclick="postJson('/api/bt/reconnect', {})">Kết nối lại BT</button>
+        </div>
+
+        <div class="slider-row">
+          <span>Âm lượng Maika CR7:</span>
+          <input id="vol-slider" type="range" min="10" max="100" value="90" onchange="setVol(this.value)" oninput="document.getElementById('vol-txt').textContent=this.value+'%'" />
+          <span id="vol-txt">90%</span>
+        </div>
+
+        <h2>Nhật ký gần đây</h2>
+        <div id="log-list" class="log-list"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>FaceID Thành viên Local (InsightFace trên NUC — chỉ chạy khi có người cắt vạch)</h2>
+      <div class="form-grid">
+        <input id="m-name" type="text" placeholder="Tên thành viên (VD: Khang)" />
+        <input id="m-greet" type="text" placeholder="Câu chào riêng (để trống = Chào mừng [Tên] đến với Bình Nguyên Vô Tận!)" />
+      </div>
+      <div class="btn-row">
+        <button class="success" onclick="enrollFromCamera()">Chụp khuôn mặt từ Camera cửa</button>
+        <input id="m-file" type="file" accept="image/*" style="max-width:260px;" />
+        <button class="primary" onclick="enrollFromUpload()">Đăng ký từ ảnh tải lên</button>
+        <span id="enroll-status" class="muted"></span>
+      </div>
+      <div class="muted">Mẹo: Chụp lặp lại cùng 1 tên ở 2–3 góc mặt (thẳng / hơi nghiêng) để tăng độ chính xác (tối đa 5 mẫu/người).</div>
+      <div id="member-list" class="member-list"></div>
+    </div>
+  </div>
+
+  <script>
+    let line = { x1: 0.55, y1: 0.06, x2: 0.55, y2: 0.98, invert_direction: false };
+    let dragging = null;
+    let previewOn = false;
+
+    const canvas = document.getElementById("line-canvas");
+    const ctx = canvas.getContext("2d");
+
+    async function postJson(url, data) {
+      const r = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      const json = await r.json();
+      if (!r.ok) throw new Error(json.detail || "Request failed");
+      return json;
+    }
+
+    function setMode(mode) { postJson("/api/mode", { mode }); }
+    function setVol(v) { postJson("/api/volume", { volume_percent: Number(v) }); }
+
+    function togglePreview() {
+      const img = document.getElementById("stream-img");
+      const hint = document.getElementById("stage-hint");
+      const btn = document.getElementById("btn-preview");
+      previewOn = !previewOn;
+      if (previewOn) {
+        img.src = "/api/stream.mjpeg?t=" + Date.now();
+        img.style.display = "block";
+        hint.style.display = "none";
+        btn.textContent = "Tắt Preview";
+      } else {
+        img.src = "";
+        img.style.display = "none";
+        hint.style.display = "flex";
+        btn.textContent = "Bật Preview";
+      }
+    }
+
+    function flipDirection() { line.invert_direction = !line.invert_direction; drawLine(); }
+
+    async function saveLine() {
+      await postJson("/api/door-line", line);
+      const st = document.getElementById("line-status");
+      st.textContent = "Đã lưu!";
+      setTimeout(() => (st.textContent = ""), 2000);
+    }
+
+    async function loadMembers() {
+      const r = await fetch("/api/members");
+      const data = await r.json();
+      renderMembers(data.members || []);
+    }
+
+    function renderMembers(list) {
+      const box = document.getElementById("member-list");
+      box.innerHTML = "";
+      if (!list.length) {
+        box.innerHTML = `<div class="muted">Chưa có thành viên nào — đứng trước camera cửa rồi bấm "Chụp khuôn mặt từ Camera cửa".</div>`;
+        return;
+      }
+      for (const m of list) {
+        const el = document.createElement("div");
+        el.className = "member-item";
+        el.innerHTML = `
+          <div>
+            <strong>${m.name}</strong> <span class="muted">(${m.display_name} · ${m.sample_count} mẫu · ${m.has_wav ? "WAV riêng" : "WAV mặc định"})</span>
+            <div class="muted">${m.greeting}</div>
+          </div>
+          <button class="danger" onclick="removeMember(${m.id})">Xóa</button>
+        `;
+        box.appendChild(el);
+      }
+    }
+
+    async function enrollFromCamera() {
+      const name = document.getElementById("m-name").value.trim();
+      const greeting = document.getElementById("m-greet").value.trim();
+      const st = document.getElementById("enroll-status");
+      if (!name) { st.textContent = "Nhập tên thành viên trước!"; return; }
+      st.textContent = "Đang trích xuất FaceID & tạo giọng chào...";
+      try {
+        const res = await postJson("/api/members/enroll-camera", { name, greeting });
+        renderMembers(res.members || []);
+        st.textContent = `Đã lưu ${res.member.name} (${res.member.sample_count} mẫu)!`;
+      } catch (e) {
+        st.textContent = "Lỗi: " + e.message;
+      }
+    }
+
+    async function enrollFromUpload() {
+      const name = document.getElementById("m-name").value.trim();
+      const greeting = document.getElementById("m-greet").value.trim();
+      const fileInput = document.getElementById("m-file");
+      const st = document.getElementById("enroll-status");
+      if (!name || !fileInput.files.length) { st.textContent = "Cần nhập tên và chọn file ảnh!"; return; }
+      const fd = new FormData();
+      fd.append("name", name);
+      fd.append("greeting", greeting);
+      fd.append("file", fileInput.files[0]);
+      st.textContent = "Đang xử lý ảnh & tạo giọng chào...";
+      try {
+        const r = await fetch("/api/members/enroll-upload", { method: "POST", body: fd });
+        const res = await r.json();
+        if (!r.ok) throw new Error(res.detail || "Upload failed");
+        renderMembers(res.members || []);
+        st.textContent = `Đã lưu ${res.member.name} (${res.member.sample_count} mẫu)!`;
+      } catch (e) {
+        st.textContent = "Lỗi: " + e.message;
+      }
+    }
+
+    async function removeMember(id) {
+      const r = await fetch("/api/members/" + id, { method: "DELETE" });
+      if (r.ok) {
+        const res = await r.json();
+        renderMembers(res.members || []);
+      }
+    }
+
+    function resizeCanvas() {
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.max(1, Math.round(rect.width));
+      canvas.height = Math.max(1, Math.round(rect.height));
+      drawLine();
+    }
+
+    function drawLine() {
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const x1 = line.x1 * w, y1 = line.y1 * h, x2 = line.x2 * w, y2 = line.y2 * h;
+      ctx.strokeStyle = "#3fb950"; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+
+      const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+      const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
+      let nx = -dy / len, ny = dx / len;
+      if (line.invert_direction) { nx = -nx; ny = -ny; }
+      const tx = mx + nx * 38, ty = my + ny * 38;
+
+      ctx.strokeStyle = "#f2cc60"; ctx.fillStyle = "#f2cc60"; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(tx, ty); ctx.stroke();
+      ctx.font = "bold 14px sans-serif"; ctx.fillText("IN", tx + 6, ty + 5);
+
+      for (const [px, py] of [[x1, y1], [x2, y2]]) {
+        ctx.fillStyle = "#ff9f1c";
+        ctx.beginPath(); ctx.arc(px, py, 9, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = "#0d1117"; ctx.lineWidth = 2; ctx.stroke();
+      }
+    }
+
+    function pointerNorm(e) {
+      const r = canvas.getBoundingClientRect();
+      return {
+        x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+        y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+      };
+    }
+
+    canvas.addEventListener("pointerdown", (e) => {
+      const p = pointerNorm(e);
+      dragging = Math.hypot(p.x - line.x1, p.y - line.y1) < Math.hypot(p.x - line.x2, p.y - line.y2) ? "p1" : "p2";
+      canvas.setPointerCapture(e.pointerId);
+      if (dragging === "p1") { line.x1 = p.x; line.y1 = p.y; } else { line.x2 = p.x; line.y2 = p.y; }
+      drawLine();
+    });
+    canvas.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      const p = pointerNorm(e);
+      if (dragging === "p1") { line.x1 = p.x; line.y1 = p.y; } else { line.x2 = p.x; line.y2 = p.y; }
+      drawLine();
+    });
+    canvas.addEventListener("pointerup", () => { dragging = null; });
+
+    function setBadge(id, text, ok) {
+      const el = document.getElementById(id);
+      el.textContent = text;
+      el.className = "badge " + (ok ? "ok" : "err");
+    }
+
+    function applyState(st) {
+      if (!st) return;
+      document.getElementById("count-val").textContent = st.count;
+      document.getElementById("last-who").textContent = st.last_person || "GUEST";
+      const m = document.getElementById("mode-val");
+      m.textContent = st.snooze_remaining_sec > 0 ? `${st.mode} (SNZ ${Math.ceil(st.snooze_remaining_sec/60)}m)` : st.mode;
+      m.className = "mode-pill mode-" + st.mode;
+
+      document.getElementById("vol-slider").value = st.volume_percent;
+      document.getElementById("vol-txt").textContent = st.volume_percent + "%";
+
+      const camTxt = st.camera_online ? `${st.fps} FPS${st.vision_eco_idle ? " ECO" : ""}` : "OFFLINE";
+      setBadge("b-cam", `CAM: ${camTxt}`, st.camera_online);
+      setBadge("b-face", `FACEID: ${(st.face_id_status || "--").startsWith("ready") ? st.member_count + " TV" : st.face_id_status}`, (st.face_id_status || "").startsWith("ready"));
+      setBadge("b-bt", `MAIKA ${st.bt_name}: ${st.bt_connected ? "OK" : "LOST"}`, st.bt_connected);
+      document.getElementById("b-bt").title = st.bt_error || "";
+      setBadge("b-door", `M5 #1 DOOR: ${st.devices.door_online ? "OK" : "OFF"}`, st.devices.door_online);
+      setBadge("b-guard", `M5 #4 GUARD: ${st.devices.guard_online ? (st.m5_live_remaining_sec > 0 ? "LIVE " + st.m5_live_remaining_sec + "s" : "OK") : "OFF"}`, st.devices.guard_online);
+
+      if (!dragging && st.door_line) {
+        line = { ...st.door_line };
+        drawLine();
+      }
+    }
+
+    function prependEvent(ev) {
+      const list = document.getElementById("log-list");
+      const row = document.createElement("div");
+      row.className = "log-item";
+      const timeStr = new Date(ev.ts * 1000).toLocaleTimeString("vi-VN", { hour12: false });
+      const who = ev.person && ev.person !== "SYS" ? ` [${ev.person}]` : "";
+      row.innerHTML = `<span class="ev-${ev.event}">${timeStr} · ${ev.event}${who}</span><span>cnt=${ev.count} (${ev.source})</span>`;
+      list.prepend(row);
+      while (list.children.length > 40) list.removeChild(list.lastChild);
+    }
+
+    function connectWs() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws.onmessage = (e) => {
+        const msg = JSON.parse(e.data);
+        if (msg.state) applyState(msg.state);
+        if (msg.type === "init" && Array.isArray(msg.events)) {
+          document.getElementById("log-list").innerHTML = "";
+          [...msg.events].reverse().forEach(prependEvent);
+        } else if (msg.event) {
+          prependEvent(msg.event);
+        }
+      };
+      ws.onclose = () => setTimeout(connectWs, 2000);
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+    loadMembers();
+    connectWs();
+  </script>
+</body>
+</html>
