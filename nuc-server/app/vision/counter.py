@@ -28,10 +28,12 @@ except ImportError:
 class _TrackMem:
     last_x: float
     last_y: float
+    anchor_x: float
+    anchor_y: float
     last_side: int
     frames: int
     last_seen: float
-    last_cross: float = 0.0
+    last_cross: float = -1e9
 
 
 @dataclass
@@ -136,6 +138,15 @@ def _signed_side(ax: float, ay: float, bx: float, by: float, px: float, py: floa
     return 1 if val > 0.0 else -1
 
 
+def _signed_dist_to_line(
+    ax: float, ay: float, bx: float, by: float, px: float, py: float
+) -> float:
+    length = math.hypot(bx - ax, by - ay)
+    if length < 1e-6:
+        return 0.0
+    return ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) / length
+
+
 def _segments_intersect(
     ax: float,
     ay: float,
@@ -175,23 +186,38 @@ class LineCrossTracker:
         self,
         line: DoorLineConfig,
         min_track_frames: int = 3,
-        per_track_cooldown_sec: float = 1.0,
-        track_ttl_sec: float = 5.0,
+        per_track_cooldown_sec: float = 5.0,
+        track_ttl_sec: float = 6.0,
+        deadzone_norm: float = 0.045,
+        global_cooldown_sec: float = 0.0,
     ) -> None:
         self._lock = threading.Lock()
         self._line = line
         self.min_track_frames = max(1, int(min_track_frames))
-        self.per_track_cooldown_sec = per_track_cooldown_sec
-        self.track_ttl_sec = track_ttl_sec
+        self.per_track_cooldown_sec = max(0.0, float(per_track_cooldown_sec))
+        self.track_ttl_sec = max(1.0, float(track_ttl_sec))
+        self.deadzone_norm = max(0.0, float(deadzone_norm))
+        self.global_cooldown_sec = max(0.0, float(global_cooldown_sec))
         self._tracks: dict[int, _TrackMem] = {}
+        self._last_global_cross: dict[str, float] = {}
+
+    def _side_of(self, line: DoorLineConfig, x: float, y: float) -> int:
+        if self.deadzone_norm <= 0.0:
+            return _signed_side(line.x1, line.y1, line.x2, line.y2, x, y)
+        dist = _signed_dist_to_line(line.x1, line.y1, line.x2, line.y2, x, y)
+        if dist >= self.deadzone_norm:
+            return 1
+        if dist <= -self.deadzone_norm:
+            return -1
+        return 0
 
     def update_line(self, line: DoorLineConfig) -> None:
         with self._lock:
             self._line = line
             for mem in self._tracks.values():
-                mem.last_side = _signed_side(
-                    line.x1, line.y1, line.x2, line.y2, mem.last_x, mem.last_y
-                )
+                mem.last_side = self._side_of(line, mem.last_x, mem.last_y)
+                mem.anchor_x = mem.last_x
+                mem.anchor_y = mem.last_y
 
     def get_line(self) -> DoorLineConfig:
         with self._lock:
@@ -209,16 +235,23 @@ class LineCrossTracker:
         with self._lock:
             ln = self._line
             for tid, x, y in points:
-                side = _signed_side(ln.x1, ln.y1, ln.x2, ln.y2, x, y)
+                side = self._side_of(ln, x, y)
                 mem = self._tracks.get(tid)
                 if mem is None:
                     self._tracks[tid] = _TrackMem(
-                        last_x=x, last_y=y, last_side=side, frames=1, last_seen=ts
+                        last_x=x,
+                        last_y=y,
+                        anchor_x=x,
+                        anchor_y=y,
+                        last_side=side,
+                        frames=1,
+                        last_seen=ts,
                     )
                     continue
 
                 mem.frames += 1
-                prev_x, prev_y, prev_side = mem.last_x, mem.last_y, mem.last_side
+                prev_side = mem.last_side
+                anchor_x, anchor_y = mem.anchor_x, mem.anchor_y
                 mem.last_x, mem.last_y, mem.last_seen = x, y, ts
 
                 crossed = (
@@ -227,18 +260,24 @@ class LineCrossTracker:
                     and side != 0
                     and prev_side != side
                     and (ts - mem.last_cross) >= self.per_track_cooldown_sec
-                    and _segments_intersect(prev_x, prev_y, x, y, ln.x1, ln.y1, ln.x2, ln.y2)
+                    and _segments_intersect(anchor_x, anchor_y, x, y, ln.x1, ln.y1, ln.x2, ln.y2)
                 )
 
                 if crossed:
-                    mem.last_cross = ts
                     entering = prev_side < 0 and side > 0
                     if ln.invert_direction:
                         entering = not entering
-                    events.append((tid, "ENTER" if entering else "EXIT"))
+                    ev_name = "ENTER" if entering else "EXIT"
+                    last_glob = self._last_global_cross.get(ev_name, -1e9)
+                    if (ts - last_glob) >= self.global_cooldown_sec:
+                        mem.last_cross = ts
+                        self._last_global_cross[ev_name] = ts
+                        events.append((tid, ev_name))
 
                 if side != 0:
                     mem.last_side = side
+                    mem.anchor_x = x
+                    mem.anchor_y = y
 
             stale = [tid for tid, m in self._tracks.items() if (ts - m.last_seen) > self.track_ttl_sec]
             for tid in stale:
@@ -251,17 +290,20 @@ class MotionGate:
     def __init__(
         self,
         enabled: bool = True,
-        threshold_ratio: float = 0.004,
-        idle_after_sec: float = 3.0,
-        idle_infer_interval_sec: float = 0.5,
+        threshold_ratio: float = 0.015,
+        active_infer_interval_sec: float = 0.25,
+        idle_after_sec: float = 4.0,
+        idle_infer_interval_sec: float = 1.5,
     ) -> None:
         self.enabled = enabled
         self.threshold_ratio = threshold_ratio
+        self.active_infer_interval_sec = max(0.0, float(active_infer_interval_sec))
         self.idle_after_sec = idle_after_sec
-        self.idle_infer_interval_sec = idle_infer_interval_sec
+        self.idle_infer_interval_sec = max(self.active_infer_interval_sec, float(idle_infer_interval_sec))
         self._prev_small: Any = None
-        self._last_active_ts: float = 0.0
-        self._last_infer_ts: float = 0.0
+        self._last_check_ts: float = -1e9
+        self._last_active_ts: float = -1e9
+        self._last_infer_ts: float = -1e9
         self._idle_mode: bool = False
 
     @property
@@ -269,6 +311,10 @@ class MotionGate:
         return self._idle_mode
 
     def should_infer(self, frame: Any, has_tracks: bool, now: float) -> bool:
+        if (now - self._last_check_ts) < self.active_infer_interval_sec:
+            return False
+        self._last_check_ts = now
+
         if not self.enabled or cv2 is None:
             self._idle_mode = False
             self._last_infer_ts = now
@@ -282,7 +328,7 @@ class MotionGate:
             motion = True
         else:
             diff = cv2.absdiff(gray, self._prev_small)
-            changed = int((diff > 20).sum())
+            changed = int((diff > 25).sum())
             ratio = changed / float(gray.size)
             motion = ratio >= self.threshold_ratio
         self._prev_small = gray
@@ -325,10 +371,15 @@ class VisionWorker:
         self.line_tracker = LineCrossTracker(
             line=vis_cfg.door_line,
             min_track_frames=vis_cfg.min_track_frames,
+            per_track_cooldown_sec=vis_cfg.per_track_cooldown_sec,
+            track_ttl_sec=max(6.0, float(vis_cfg.per_track_cooldown_sec) + 1.0),
+            deadzone_norm=vis_cfg.line_deadzone_norm,
+            global_cooldown_sec=vis_cfg.event_cooldown_sec,
         )
         self.motion_gate = MotionGate(
             enabled=vis_cfg.motion_gate_enabled,
             threshold_ratio=vis_cfg.motion_threshold_ratio,
+            active_infer_interval_sec=vis_cfg.active_infer_interval_sec,
             idle_after_sec=vis_cfg.idle_after_sec,
             idle_infer_interval_sec=vis_cfg.idle_infer_interval_sec,
         )
@@ -486,11 +537,12 @@ class VisionWorker:
 
     def _run_loop_inner(self) -> None:
         model = self._load_model()
-        box_tracker = SimpleBoxTracker()
+        box_tracker = SimpleBoxTracker(max_age_sec=self.vis_cfg.tracker_max_age_sec)
         cap = None
-        frame_times: list[float] = []
+        scan_times: list[float] = []
         last_tracked: list[tuple[int, int, int, int, int]] = []
         live_interval = 1.0 / max(0.5, float(self.vis_cfg.m5_live_fps))
+        min_area_ratio = max(0.0, float(self.vis_cfg.min_box_area_ratio))
 
         while not self._stop.is_set():
             if cap is None:
@@ -519,22 +571,24 @@ class VisionWorker:
                 continue
 
             now = time.monotonic()
-            frame_times.append(now)
-            if len(frame_times) > 20:
-                frame_times.pop(0)
-            if len(frame_times) >= 2:
-                span = frame_times[-1] - frame_times[0]
-                self._fps = (len(frame_times) - 1) / span if span > 0 else 0.0
 
             with self._frame_lock:
                 self._ring_frames.append(frame)
 
             h, w = frame.shape[:2]
+            frame_area = float(max(w * h, 1))
             tracked_boxes: list[tuple[int, int, int, int, int]] = []
 
             if model is not None:
                 run_yolo = self.motion_gate.should_infer(frame, bool(last_tracked), now)
                 if run_yolo:
+                    scan_times.append(now)
+                    if len(scan_times) > 12:
+                        scan_times.pop(0)
+                    if len(scan_times) >= 2:
+                        span = scan_times[-1] - scan_times[0]
+                        self._fps = (len(scan_times) - 1) / span if span > 0 else 0.0
+
                     results = model.predict(
                         frame,
                         imgsz=self.vis_cfg.imgsz,
@@ -546,9 +600,16 @@ class VisionWorker:
                     boxes_obj = results[0].boxes
                     if boxes_obj is not None and len(boxes_obj) > 0:
                         for xyxy in boxes_obj.xyxy.cpu().tolist():
-                            raw_boxes.append(
-                                (float(xyxy[0]), float(xyxy[1]), float(xyxy[2]), float(xyxy[3]))
+                            bx1, by1, bx2, by2 = (
+                                float(xyxy[0]),
+                                float(xyxy[1]),
+                                float(xyxy[2]),
+                                float(xyxy[3]),
                             )
+                            box_area = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+                            if (box_area / frame_area) < min_area_ratio:
+                                continue
+                            raw_boxes.append((bx1, by1, bx2, by2))
 
                     tracked = box_tracker.update(raw_boxes, w, h, now=now)
                     points: list[tuple[int, float, float]] = []
@@ -568,7 +629,15 @@ class VisionWorker:
                             logger.exception("on_cross callback failed: %s", exc)
                 else:
                     tracked_boxes = last_tracked
-                    time.sleep(0.03)
+                    if self._viewer_count == 0 and now >= self._m5_live_until:
+                        time.sleep(0.04)
+            else:
+                scan_times.append(now)
+                if len(scan_times) > 20:
+                    scan_times.pop(0)
+                if len(scan_times) >= 2:
+                    span = scan_times[-1] - scan_times[0]
+                    self._fps = (len(scan_times) - 1) / span if span > 0 else 0.0
 
             if self._viewer_count > 0:
                 annotated = self._annotate_frame(frame, tracked_boxes)
@@ -609,6 +678,12 @@ class VisionWorker:
         dx, dy = p2[0] - p1[0], p2[1] - p1[1]
         length = math.hypot(dx, dy) or 1.0
         nx, ny = -dy / length, dx / length
+        dz = self.line_tracker.deadzone_norm
+        if dz > 0.0:
+            ox = int(round(nx * dz * w))
+            oy = int(round(ny * dz * h))
+            cv2.line(vis, (p1[0] + ox, p1[1] + oy), (p2[0] + ox, p2[1] + oy), (0, 140, 80), 1)
+            cv2.line(vis, (p1[0] - ox, p1[1] - oy), (p2[0] - ox, p2[1] - oy), (0, 140, 80), 1)
         if ln.invert_direction:
             nx, ny = -nx, -ny
         tip = (int(mx + nx * 36), int(my + ny * 36))

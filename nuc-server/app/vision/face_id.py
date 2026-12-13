@@ -232,7 +232,7 @@ class FaceIdEngine:
         emb = self.extract_embedding(bgr_image)
         if emb is None:
             raise ValueError("Không phát hiện khuôn mặt rõ trong ảnh — hãy đứng đối diện camera sáng hơn")
-        final_greeting = greeting.strip() or f"Chào mừng {name.strip()} đến với Bình Nguyên Vô Tận!"
+        final_greeting = greeting.strip() or f"Chào mừng {name.strip()} đến AC Lab"
         rec = self.db.upsert_member(name=name, greeting=final_greeting, embedding=emb)
         wav_path = self.synthesize_member_wav(rec["id"], final_greeting)
         if wav_path is not None:
@@ -273,8 +273,18 @@ class FaceIdEngine:
                 mp3_path = Path(td) / "voice.mp3"
 
                 async def _gen() -> None:
-                    comm = edge_tts.Communicate(text=text, voice=self.cfg.tts_voice)
-                    await comm.save(str(mp3_path))
+                    last_exc: Exception | None = None
+                    for attempt in range(6):
+                        try:
+                            comm = edge_tts.Communicate(text=text, voice=self.cfg.tts_voice)
+                            await comm.save(str(mp3_path))
+                            return
+                        except Exception as exc:
+                            last_exc = exc
+                            if attempt + 1 < 6:
+                                await asyncio.sleep(1.2)
+                    assert last_exc is not None
+                    raise last_exc
 
                 asyncio.run(_gen())
                 flt = (

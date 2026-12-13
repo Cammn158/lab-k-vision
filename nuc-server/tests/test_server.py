@@ -8,7 +8,7 @@ from app.config import AudioConfig, ConfigStore, DoorLineConfig
 from app.controller import LabController
 from app.storage.db import LabDatabase
 from app.transport.serial_bridge import BINARY_MAGIC, decode_packet, encode_binary_frame, encode_packet
-from app.vision.counter import LineCrossTracker, SimpleBoxTracker
+from app.vision.counter import LineCrossTracker, MotionGate, SimpleBoxTracker
 from app.vision.face_id import FaceIdEngine, normalize_embedding, to_ascii_display_name
 from scripts.generate_audio_assets import generate_all
 
@@ -164,3 +164,47 @@ def test_face_id_matching_and_member_crud(tmp_path: Path) -> None:
     assert engine.delete_member(m1["id"]) is True
     assert len(engine.list_members_public()) == 1
     db.close()
+
+
+def test_anti_spam_deadzone_and_global_cooldown() -> None:
+    line = DoorLineConfig(x1=0.71, y1=0.02, x2=0.71, y2=0.98, invert_direction=False)
+    tracker = LineCrossTracker(
+        line=line,
+        min_track_frames=3,
+        per_track_cooldown_sec=5.0,
+        deadzone_norm=0.045,
+        global_cooldown_sec=4.0,
+    )
+
+    # Jitter hovering on both sides inside deadzone [0.665 .. 0.755] must never fire
+    for i, x in enumerate([0.69, 0.73, 0.68, 0.74, 0.70, 0.72]):
+        assert tracker.update([(1, x, 0.5)], now=10.0 + i * 0.25) == []
+
+    # Clean walk from outside (-side) through deadzone to (+side) fires once
+    assert tracker.update([(2, 0.60, 0.5)], now=20.0) == []
+    assert tracker.update([(2, 0.72, 0.5)], now=20.25) == []
+    ev = tracker.update([(2, 0.78, 0.5)], now=20.50)
+    assert len(ev) == 1
+
+    # Duplicate track ID crossing same direction within global_cooldown_sec (4.0s) is dropped
+    assert tracker.update([(3, 0.60, 0.5)], now=21.0) == []
+    assert tracker.update([(3, 0.72, 0.5)], now=21.25) == []
+    assert tracker.update([(3, 0.78, 0.5)], now=21.50) == []
+
+    # After global cooldown elapses (>24.5s), a new person crossing registers normally
+    assert tracker.update([(4, 0.60, 0.5)], now=24.2) == []
+    assert tracker.update([(4, 0.72, 0.5)], now=24.45) == []
+    assert tracker.update([(4, 0.78, 0.5)], now=24.70) == ev
+
+
+def test_motion_gate_scan_interval_pacing() -> None:
+    gate = MotionGate(
+        enabled=False,
+        active_infer_interval_sec=0.25,
+        idle_after_sec=4.0,
+        idle_infer_interval_sec=1.5,
+    )
+    assert gate.should_infer(None, has_tracks=False, now=1.00) is True
+    assert gate.should_infer(None, has_tracks=False, now=1.10) is False
+    assert gate.should_infer(None, has_tracks=False, now=1.24) is False
+    assert gate.should_infer(None, has_tracks=False, now=1.26) is True

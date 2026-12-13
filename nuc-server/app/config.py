@@ -37,14 +37,20 @@ class DoorLineConfig:
 class VisionConfig:
     model_name: str = "yolo11n.pt"
     use_openvino: bool = True
-    confidence: float = 0.45
+    confidence: float = 0.60
     imgsz: int = 480
+    min_box_area_ratio: float = 0.03
     min_track_frames: int = 3
-    audio_cooldown_sec: float = 1.5
+    line_deadzone_norm: float = 0.045
+    per_track_cooldown_sec: float = 5.0
+    event_cooldown_sec: float = 4.0
+    audio_cooldown_sec: float = 5.0
+    tracker_max_age_sec: float = 1.8
     motion_gate_enabled: bool = True
-    motion_threshold_ratio: float = 0.004
-    idle_after_sec: float = 3.0
-    idle_infer_interval_sec: float = 0.5
+    motion_threshold_ratio: float = 0.015
+    active_infer_interval_sec: float = 0.25
+    idle_after_sec: float = 4.0
+    idle_infer_interval_sec: float = 1.5
     m5_live_fps: float = 2.5
     m5_live_timeout_sec: int = 30
     m5_jpeg_width: int = 160
@@ -69,7 +75,7 @@ class AudioConfig:
     bluetooth_mac: str = "E3:B3:E9:06:81:C2"
     bluetooth_name: str = "CR7"
     volume_percent: int = 90
-    keepalive_interval_sec: int = 15
+    keepalive_interval_sec: int = 30
     silent_keepalive_sec: int = 55
     assets_dir: str = "assets/audio"
 

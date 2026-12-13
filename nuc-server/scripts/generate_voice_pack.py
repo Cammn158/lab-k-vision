@@ -19,7 +19,7 @@ from generate_audio_assets import (
 )
 
 VOICE_NAME = "vi-VN-HoaiMyNeural"
-WELCOME_TEXT = "Chào mừng đến với Bình Nguyên Vô Tận!"
+WELCOME_TEXT = "Chào mừng đến AC Lab"
 INTRUDER_TEXT = "Cảnh báo! Phát hiện người vào phòng lab ngoài giờ!"
 
 EPIC_INTRO_CHORD = [
@@ -44,9 +44,19 @@ def _synthesize_epic_fanfare(sample_rate: int) -> list[float]:
     return master_audio(out, drive=1.5, ceiling_db=-2.5, sample_rate=sample_rate)
 
 
-async def _tts_to_mp3(text: str, out_mp3: Path, voice: str = VOICE_NAME) -> None:
-    comm = edge_tts.Communicate(text=text, voice=voice)
-    await comm.save(str(out_mp3))
+async def _tts_to_mp3(text: str, out_mp3: Path, voice: str = VOICE_NAME, retries: int = 8) -> None:
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            comm = edge_tts.Communicate(text=text, voice=voice)
+            await comm.save(str(out_mp3))
+            return
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 < retries:
+                await asyncio.sleep(1.2)
+    assert last_exc is not None
+    raise last_exc
 
 
 def _run_ffmpeg(args: list[str]) -> None:

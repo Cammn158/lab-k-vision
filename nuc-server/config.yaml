@@ -13,14 +13,20 @@ camera:
 vision:
   model_name: "yolo11n.pt"
   use_openvino: true
-  confidence: 0.45
+  confidence: 0.60
   imgsz: 480
+  min_box_area_ratio: 0.03
   min_track_frames: 3
-  audio_cooldown_sec: 1.5
+  line_deadzone_norm: 0.045
+  per_track_cooldown_sec: 5.0
+  event_cooldown_sec: 4.0
+  audio_cooldown_sec: 5.0
+  tracker_max_age_sec: 1.8
   motion_gate_enabled: true
-  motion_threshold_ratio: 0.004
-  idle_after_sec: 3.0
-  idle_infer_interval_sec: 0.5
+  motion_threshold_ratio: 0.015
+  active_infer_interval_sec: 0.25
+  idle_after_sec: 4.0
+  idle_infer_interval_sec: 1.5
   m5_live_fps: 2.5
   m5_live_timeout_sec: 30
   m5_jpeg_width: 160
@@ -46,7 +52,7 @@ audio:
   bluetooth_mac: "E3:B3:E9:06:81:C2"
   bluetooth_name: "CR7"
   volume_percent: 90
-  keepalive_interval_sec: 15
+  keepalive_interval_sec: 30
   silent_keepalive_sec: 55
   assets_dir: "assets/audio"
 
