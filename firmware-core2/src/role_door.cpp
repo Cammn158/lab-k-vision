@@ -4,6 +4,7 @@
 #include <M5Unified.h>
 
 #include "audio_engine.h"
+#include "auto_rotate.h"
 #include "espnow_link.h"
 #include "protocol.h"
 
@@ -300,13 +301,21 @@ void handleEspNowPacket(const RawPacket& pkt) {
 
 void drawDoorUi() {
   auto& d = M5.Display;
+  int w = d.width();
+  int h = d.height();
+  bool portrait = h > w;
+  int cx = w / 2;
+  int footer_h = portrait ? 36 : 32;
+  int footer_y = h - footer_h;
+  int mid_y = 30 + (footer_y - 30) / 2;
+
   bool banner_active = s_banner_until > millis();
   uint16_t bg = banner_active ? s_banner_color : 0x0841;
 
   d.startWrite();
   d.fillScreen(bg);
 
-  d.fillRect(0, 0, 320, 30, 0x10A2);
+  d.fillRect(0, 0, w, 30, 0x10A2);
   d.setTextSize(1);
   d.setTextDatum(middle_left);
   d.setTextColor(TFT_WHITE, 0x10A2);
@@ -324,29 +333,46 @@ void drawDoorUi() {
            s_state.bt_ok ? "CR7" : "FBK",
            guard_ok ? "OK" : "--");
   d.setTextColor(nuc_ok ? 0x56E9 : 0xFBE0, 0x10A2);
-  d.drawString(status_str, 312, 15);
+  d.drawString(status_str, w - 8, 15);
 
   d.setTextDatum(middle_center);
   if (banner_active) {
     d.setTextColor(TFT_WHITE, bg);
-    d.setTextSize(strlen(s_banner) > 12 ? 2 : 3);
-    d.drawString(s_banner, 160, s_sub_banner[0] ? 86 : 98);
+    size_t blen = strlen(s_banner);
+    uint8_t bsize = 3;
+    if (portrait) {
+      if (blen > 18) bsize = 1;
+      else if (blen > 11) bsize = 2;
+    } else if (blen > 12) {
+      bsize = 2;
+    }
+    int banner_y = portrait ? (s_sub_banner[0] ? mid_y - 38 : mid_y - 22)
+                            : (s_sub_banner[0] ? 86 : 98);
+    int sub_y = portrait ? (mid_y + 4) : 126;
+    int cnt_y = portrait ? (mid_y + 48) : 164;
+
+    d.setTextSize(bsize);
+    d.drawString(s_banner, cx, banner_y);
     if (s_sub_banner[0]) {
-      d.setTextSize(2);
-      d.drawString(s_sub_banner, 160, 126);
+      d.setTextSize((portrait && strlen(s_sub_banner) > 18) ? 1 : 2);
+      d.drawString(s_sub_banner, cx, sub_y);
     }
     d.setTextSize(2);
     char cnt_line[24];
     snprintf(cnt_line, sizeof(cnt_line), "IN LAB: %d", s_state.count);
-    d.drawString(cnt_line, 160, 164);
+    d.drawString(cnt_line, cx, cnt_y);
   } else {
+    int label_y = portrait ? (mid_y - 68) : 56;
+    int count_y = portrait ? (mid_y - 8) : 114;
+    int mode_y = portrait ? (mid_y + 62) : 174;
+
     d.setTextColor(0xAD55, bg);
     d.setTextSize(2);
-    d.drawString("IN LAB", 160, 56);
+    d.drawString("IN LAB", cx, label_y);
 
     d.setTextColor(TFT_WHITE, bg);
     d.setTextSize(6);
-    d.drawString(String(s_state.count), 160, 114);
+    d.drawString(String(s_state.count), cx, count_y);
 
     uint16_t mode_col = 0x2E87;
     if (strcmp(s_state.mode, "MUTE") == 0) mode_col = 0xFD20;
@@ -359,19 +385,22 @@ void drawDoorUi() {
       snprintf(mode_line, sizeof(mode_line), "%s  SPK:%s", s_state.mode, s_local_spk_parallel ? "ON" : "FBK");
     }
     d.setTextColor(mode_col, bg);
-    d.setTextSize(2);
-    d.drawString(mode_line, 160, 174);
+    d.setTextSize((portrait && strlen(mode_line) > 18) ? 1 : 2);
+    d.drawString(mode_line, cx, mode_y);
   }
 
-  d.fillRect(0, 208, 320, 32, 0x18E3);
-  d.drawFastVLine(106, 208, 32, 0x39E7);
-  d.drawFastVLine(213, 208, 32, 0x39E7);
+  int col1 = w / 3;
+  int col2 = (w * 2) / 3;
+  int footer_cy = footer_y + footer_h / 2;
+  d.fillRect(0, footer_y, w, footer_h, 0x18E3);
+  d.drawFastVLine(col1, footer_y, footer_h, 0x39E7);
+  d.drawFastVLine(col2, footer_y, footer_h, 0x39E7);
   d.setTextSize(1);
   d.setTextColor(TFT_WHITE, 0x18E3);
   d.setTextDatum(middle_center);
-  d.drawString("TEST", 53, 224);
-  d.drawString("SNOOZE 15m", 160, 224);
-  d.drawString(s_local_spk_parallel ? "SPK:SYNC" : "SPK:FBK", 267, 224);
+  d.drawString("TEST", col1 / 2, footer_cy);
+  d.drawString("SNOOZE 15m", cx, footer_cy);
+  d.drawString(s_local_spk_parallel ? "SPK:SYNC" : "SPK:FBK", (col2 + w) / 2, footer_cy);
   d.endWrite();
 }
 }  // namespace
@@ -400,6 +429,11 @@ void doorRoleLoop() {
     s_vibe_until = 0;
   }
 
+  if (g_auto_rotate.update(s_vibe_until > 0)) {
+    wakeScreen();
+    s_ui_dirty = true;
+  }
+
   if (s_banner_until > 0 && now >= s_banner_until) {
     s_banner_until = 0;
     s_ui_dirty = true;
@@ -424,9 +458,20 @@ void doorRoleLoop() {
   if (touch.wasPressed() || M5.BtnA.wasPressed() || M5.BtnB.wasPressed() || M5.BtnC.wasPressed()) {
     wakeScreen();
   }
-  bool tap_left = M5.BtnA.wasClicked() || (touch.wasClicked() && touch.y >= 200 && touch.x < 107);
-  bool tap_mid = M5.BtnB.wasClicked() || (touch.wasClicked() && touch.y >= 200 && touch.x >= 107 && touch.x <= 213);
-  bool tap_right = M5.BtnC.wasClicked() || (touch.wasClicked() && touch.y >= 200 && touch.x > 213);
+  int w = M5.Display.width();
+  int h = M5.Display.height();
+  int col1 = w / 3;
+  int col2 = (w * 2) / 3;
+  int footer_hit_y = h - ((h > w) ? 44 : 40);
+  bool touch_in_footer = touch.wasClicked() &&
+                         touch.x >= 0 && touch.x < w &&
+                         touch.y >= footer_hit_y && touch.y < h;
+  auto& btn_left = g_auto_rotate.isUpsideDown() ? M5.BtnC : M5.BtnA;
+  auto& btn_mid = M5.BtnB;
+  auto& btn_right = g_auto_rotate.isUpsideDown() ? M5.BtnA : M5.BtnC;
+  bool tap_left = btn_left.wasClicked() || (touch_in_footer && touch.x < col1);
+  bool tap_mid = btn_mid.wasClicked() || (touch_in_footer && touch.x >= col1 && touch.x < col2);
+  bool tap_right = btn_right.wasClicked() || (touch_in_footer && touch.x >= col2);
 
   if (now - last_btn_ms >= 300) {
     if (tap_left) {

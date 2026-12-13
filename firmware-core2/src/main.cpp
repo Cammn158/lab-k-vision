@@ -1,4 +1,5 @@
 #include <M5Unified.h>
+#include "auto_rotate.h"
 #include "protocol.h"
 
 #if defined(NODE_ROLE_DOOR)
@@ -15,11 +16,12 @@ void setup() {
 
   auto cfg = M5.config();
   cfg.internal_spk = true;
-  cfg.internal_imu = false;
+  cfg.internal_imu = true;
   M5.begin(cfg);
   if (M5.Display.width() < M5.Display.height()) {
     M5.Display.setRotation(1);
   }
+  g_auto_rotate.begin(true);
   M5.Display.setBrightness(LCD_BRIGHT_ACTIVE);
 
   M5.update();
