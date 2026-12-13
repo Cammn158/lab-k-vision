@@ -4,6 +4,7 @@
 #include <M5Unified.h>
 
 #include "audio_engine.h"
+#include "auto_rotate.h"
 #include "espnow_link.h"
 #include "protocol.h"
 
@@ -43,6 +44,7 @@ bool s_ui_dirty = true;
 
 // Static PSRAM JPEG reassembly buffer (allocated once on boot -> zero heap churn)
 uint8_t* s_jpg_buf = nullptr;
+size_t s_last_jpg_len = 0;
 uint8_t s_rx_frame_id = 0;
 uint8_t s_rx_flags = 0;
 uint8_t s_rx_total_chunks = 0;
@@ -109,6 +111,7 @@ void stopCameraView(bool notify_nuc) {
   s_snap_view_active = false;
   s_snap_view_until = 0;
   s_cam_chrome_drawn = false;
+  s_last_jpg_len = 0;
   s_ui_dirty = true;
 }
 
@@ -140,32 +143,61 @@ void cycleMode() {
 
 void drawCameraChrome(bool is_snapshot) {
   auto& d = M5.Display;
+  int w = d.width();
+  int h = d.height();
+  bool portrait = h > w;
+  int footer_h = portrait ? 36 : 32;
+  int footer_y = h - footer_h;
+
   d.startWrite();
   d.fillScreen(TFT_BLACK);
-  d.fillRect(0, 0, 320, 28, is_snapshot ? 0x1B9F : 0x10A2);
+  d.fillRect(0, 0, w, 28, is_snapshot ? 0x1B9F : 0x10A2);
   d.setTextSize(1);
   d.setTextDatum(middle_left);
   d.setTextColor(TFT_WHITE, is_snapshot ? 0x1B9F : 0x10A2);
   char title[42];
   if (is_snapshot) {
     snprintf(title, sizeof(title), "DOOR SNAP: %s", s_last_who);
+  } else if (portrait) {
+    snprintf(title, sizeof(title), "LIVE CAM  IN LAB:%d", s_state.count);
   } else {
     snprintf(title, sizeof(title), "LIVE DOOR CAM  IN LAB:%d", s_state.count);
   }
   d.drawString(title, 8, 14);
 
-  d.fillRect(0, 208, 320, 32, 0x18E3);
+  d.fillRect(0, footer_y, w, footer_h, 0x18E3);
   d.setTextDatum(middle_center);
   d.setTextColor(TFT_WHITE, 0x18E3);
-  d.drawString(is_snapshot ? "TAP SCREEN OR BtnC TO CLOSE" : "TAP SCREEN OR BtnC TO STOP LIVE", 160, 224);
+  const char* hint = is_snapshot
+                         ? (portrait ? "TAP SCREEN TO CLOSE" : "TAP SCREEN OR BtnC TO CLOSE")
+                         : (portrait ? "TAP SCREEN TO STOP LIVE" : "TAP SCREEN OR BtnC TO STOP LIVE");
+  d.drawString(hint, w / 2, footer_y + footer_h / 2);
   d.endWrite();
   s_cam_chrome_drawn = true;
+}
+
+void drawJpgCentered(size_t total_len) {
+  auto& d = M5.Display;
+  int w = d.width();
+  int h = d.height();
+  int footer_h = (h > w) ? 36 : 32;
+  int avail_h = h - 28 - footer_h;
+  int img_x = (w - 240) / 2;
+  int img_y = 28 + (avail_h - 180) / 2;
+  if (img_x < 0) img_x = 0;
+  if (img_y < 28) img_y = 28;
+
+  d.startWrite();
+  // 160x120 scaled 1.5x -> 240x180 centered cleanly between header and footer
+  d.drawJpg(s_jpg_buf, total_len, img_x, img_y, 240, 180, 0, 0, 1.5f, 1.5f);
+  d.endWrite();
 }
 
 void renderReceivedJpg(size_t total_len, bool is_snapshot) {
   wakeScreen();
   s_checklist_active = false;
   s_flash_ticks = 0;
+  s_last_jpg_len = total_len;
 
   if (is_snapshot) {
     s_snap_view_active = true;
@@ -183,11 +215,7 @@ void renderReceivedJpg(size_t total_len, bool is_snapshot) {
     drawCameraChrome(is_snapshot);
   }
 
-  auto& d = M5.Display;
-  d.startWrite();
-  // 160x120 scaled 1.5x -> 240x180 centered cleanly between header (y=28) and footer (y=208)
-  d.drawJpg(s_jpg_buf, total_len, 40, 28, 240, 180, 0, 0, 1.5f, 1.5f);
-  d.endWrite();
+  drawJpgCentered(total_len);
 }
 
 void handleBinaryJpgChunk(const RawPacket& pkt) {
@@ -206,6 +234,7 @@ void handleBinaryJpgChunk(const RawPacket& pkt) {
     s_rx_flags = hdr.flags;
     s_rx_total_chunks = hdr.total_chunks;
     s_rx_got_chunks = 0;
+    s_last_jpg_len = 0;
     memset(s_rx_chunk_got, 0, sizeof(s_rx_chunk_got));
     memset(s_rx_chunk_lens, 0, sizeof(s_rx_chunk_lens));
   }
@@ -324,29 +353,53 @@ void handleEspNowPacket(const RawPacket& pkt) {
 
 void drawChecklistScreen() {
   auto& d = M5.Display;
+  int w = d.width();
+  int h = d.height();
+  bool portrait = h > w;
+
   d.startWrite();
   d.fillScreen(0xC440);
   d.setTextColor(TFT_BLACK, 0xC440);
   d.setTextDatum(top_center);
   d.setTextSize(2);
-  d.drawString("LAST PERSON OUT?", 160, 14);
+  d.drawString("LAST PERSON OUT?", w / 2, portrait ? 20 : 14);
 
   d.setTextDatum(top_left);
-  d.drawString("[ ] Tat mo han & DC", 26, 54);
-  d.drawString("[ ] Tat may in 3D", 26, 84);
-  d.drawString("[ ] Tat dieu hoa", 26, 114);
-  d.drawString("[ ] Tat den & khoa cua", 26, 144);
+  if (portrait) {
+    d.setFont(&fonts::Font2);
+    d.setTextSize(1);
+    d.drawString("[ ] Tat mo han & DC", 16, 74);
+    d.drawString("[ ] Tat may in 3D", 16, 114);
+    d.drawString("[ ] Tat dieu hoa", 16, 154);
+    d.drawString("[ ] Tat den & khoa cua", 16, 194);
+    d.setFont(&fonts::Font0);
 
-  d.fillRect(0, 204, 320, 36, 0x10A2);
-  d.setTextColor(TFT_WHITE, 0x10A2);
-  d.setTextDatum(middle_center);
-  d.setTextSize(2);
-  d.drawString("Press BtnC (ACK) to close", 160, 222);
+    d.fillRect(0, 276, w, 44, 0x10A2);
+    d.setTextColor(TFT_WHITE, 0x10A2);
+    d.setTextDatum(middle_center);
+    d.setTextSize(2);
+    d.drawString("TAP HERE (ACK)", w / 2, 298);
+  } else {
+    d.drawString("[ ] Tat mo han & DC", 26, 54);
+    d.drawString("[ ] Tat may in 3D", 26, 84);
+    d.drawString("[ ] Tat dieu hoa", 26, 114);
+    d.drawString("[ ] Tat den & khoa cua", 26, 144);
+
+    d.fillRect(0, 204, w, 36, 0x10A2);
+    d.setTextColor(TFT_WHITE, 0x10A2);
+    d.setTextDatum(middle_center);
+    d.setTextSize(2);
+    d.drawString("Press BtnC (ACK) to close", w / 2, 222);
+  }
   d.endWrite();
 }
 
 void drawGuardUi() {
   auto& d = M5.Display;
+  int w = d.width();
+  int h = d.height();
+  bool portrait = h > w;
+
   if (s_live_cam_active || s_snap_view_active) {
     if (!s_cam_chrome_drawn) {
       drawCameraChrome(s_snap_view_active);
@@ -355,11 +408,12 @@ void drawGuardUi() {
   }
 
   if (s_flash_ticks > 0 && s_flash_on) {
+    int cx = w / 2;
+    int cy = h / 2;
     d.startWrite();
     d.fillScreen(s_flash_color);
     d.setTextDatum(middle_center);
     d.setTextColor(TFT_WHITE, s_flash_color);
-    d.setTextSize(3);
     char banner[28];
     if (s_flash_color == TFT_RED) {
       snprintf(banner, sizeof(banner), "INTRUDER!");
@@ -368,11 +422,12 @@ void drawGuardUi() {
     } else {
       snprintf(banner, sizeof(banner), "DOOR ALERT!");
     }
-    d.drawString(banner, 160, 96);
+    d.setTextSize((portrait && strlen(banner) > 11) ? 2 : 3);
+    d.drawString(banner, cx, cy - 24);
     d.setTextSize(2);
     char buf[24];
     snprintf(buf, sizeof(buf), "IN LAB: %d", s_state.count);
-    d.drawString(buf, 160, 148);
+    d.drawString(buf, cx, cy + 28);
     d.endWrite();
     return;
   }
@@ -385,66 +440,120 @@ void drawGuardUi() {
   d.startWrite();
   d.fillScreen(0x0841);
 
-  d.fillRect(0, 0, 320, 28, 0x10A2);
+  d.fillRect(0, 0, w, 28, 0x10A2);
   d.setTextSize(1);
   d.setTextDatum(middle_left);
   d.setTextColor(TFT_WHITE, 0x10A2);
-  d.drawString("M5 #4 GUARD", 8, 14);
+  d.drawString("M5 #4 GUARD", portrait ? 6 : 8, 14);
 
   bool link_ok = g_espnow.isPeerAlive();
   s_prev_link_ok = link_ok;
   char hdr[48];
-  snprintf(hdr, sizeof(hdr), "LINK:%s BT:%s FPS:%d",
-           link_ok ? "OK" : (g_espnow.hasPeer() ? "LOST" : "PAIR"),
-           s_state.bt_ok ? "CR7" : "OFF",
-           s_state.fps);
+  if (portrait) {
+    snprintf(hdr, sizeof(hdr), "L:%s BT:%s F:%d",
+             link_ok ? "OK" : (g_espnow.hasPeer() ? "LOST" : "PAIR"),
+             s_state.bt_ok ? "CR7" : "OFF",
+             s_state.fps);
+  } else {
+    snprintf(hdr, sizeof(hdr), "LINK:%s BT:%s FPS:%d",
+             link_ok ? "OK" : (g_espnow.hasPeer() ? "LOST" : "PAIR"),
+             s_state.bt_ok ? "CR7" : "OFF",
+             s_state.fps);
+  }
   d.setTextDatum(middle_right);
   d.setTextColor(link_ok ? 0x56E9 : 0xFBE0, 0x10A2);
-  d.drawString(hdr, 312, 14);
-
-  d.drawRoundRect(8, 36, 134, 88, 8, 0x39E7);
-  d.setTextDatum(top_center);
-  d.setTextSize(1);
-  d.setTextColor(0xAD55, 0x0841);
-  d.drawString("IN LAB", 75, 44);
-  d.setTextSize(5);
-  d.setTextColor(TFT_WHITE, 0x0841);
-  d.drawString(String(s_state.count), 75, 64);
+  d.drawString(hdr, w - (portrait ? 6 : 8), 14);
 
   uint16_t mode_col = 0x1E87;
   if (strcmp(s_state.mode, "MUTE") == 0) mode_col = 0xC440;
   else if (strcmp(s_state.mode, "NIGHT") == 0) mode_col = 0xC800;
 
-  d.fillRoundRect(152, 36, 160, 44, 8, mode_col);
-  d.setTextDatum(middle_center);
-  d.setTextSize(2);
-  d.setTextColor(TFT_WHITE, mode_col);
-  d.drawString(s_state.mode, 232, 58);
+  if (portrait) {
+    d.drawRoundRect(8, 36, 108, 88, 8, 0x39E7);
+    d.setTextDatum(top_center);
+    d.setTextSize(1);
+    d.setTextColor(0xAD55, 0x0841);
+    d.drawString("IN LAB", 62, 44);
+    d.setTextSize(5);
+    d.setTextColor(TFT_WHITE, 0x0841);
+    d.drawString(String(s_state.count), 62, 64);
 
-  d.fillRoundRect(152, 88, 76, 36, 6, 0x2124);
-  d.fillRoundRect(236, 88, 76, 36, 6, 0x1B9F);
-  d.setTextSize(1);
-  d.setTextColor(TFT_WHITE, 0x2124);
-  d.drawString("RESET 0", 190, 106);
-  d.setTextColor(TFT_WHITE, 0x1B9F);
-  d.drawString("LIVE CAM", 274, 106);
+    d.fillRoundRect(124, 36, 108, 88, 8, mode_col);
+    d.setTextDatum(middle_center);
+    d.setTextSize(1);
+    d.setTextColor(0xDEFB, mode_col);
+    d.drawString("MODE", 178, 54);
+    d.setTextSize(2);
+    d.setTextColor(TFT_WHITE, mode_col);
+    d.drawString(s_state.mode, 178, 88);
 
-  d.drawFastHLine(8, 132, 304, 0x2945);
-  d.setTextDatum(top_left);
-  d.setTextSize(1);
-  for (int i = 0; i < MAX_LOGS; ++i) {
-    d.setTextColor(i == 0 ? TFT_WHITE : 0x8410, 0x0841);
-    d.drawString(s_logs[i][0] ? s_logs[i] : "-", 12, 138 + i * 16);
+    d.fillRoundRect(8, 132, 108, 38, 6, 0x2124);
+    d.fillRoundRect(124, 132, 108, 38, 6, 0x1B9F);
+    d.setTextSize(1);
+    d.setTextColor(TFT_WHITE, 0x2124);
+    d.drawString("RESET 0", 62, 151);
+    d.setTextColor(TFT_WHITE, 0x1B9F);
+    d.drawString("LIVE CAM", 178, 151);
+
+    d.drawFastHLine(8, 178, w - 16, 0x2945);
+    d.setTextDatum(top_left);
+    d.setTextSize(1);
+    for (int i = 0; i < MAX_LOGS; ++i) {
+      d.setTextColor(i == 0 ? TFT_WHITE : 0x8410, 0x0841);
+      d.drawString(s_logs[i][0] ? s_logs[i] : "-", 10, 188 + i * 22);
+    }
+
+    int col1 = w / 3;
+    int col2 = (w * 2) / 3;
+    d.fillRect(0, 284, w, 36, 0x18E3);
+    d.drawFastVLine(col1, 284, 36, 0x39E7);
+    d.drawFastVLine(col2, 284, 36, 0x39E7);
+    d.setTextDatum(middle_center);
+    d.setTextColor(TFT_WHITE, 0x18E3);
+    d.drawString("MODE", col1 / 2, 302);
+    d.drawString("+1/HOLD -1", w / 2, 302);
+    d.drawString("CAM / ACK", (col2 + w) / 2, 302);
+  } else {
+    d.drawRoundRect(8, 36, 134, 88, 8, 0x39E7);
+    d.setTextDatum(top_center);
+    d.setTextSize(1);
+    d.setTextColor(0xAD55, 0x0841);
+    d.drawString("IN LAB", 75, 44);
+    d.setTextSize(5);
+    d.setTextColor(TFT_WHITE, 0x0841);
+    d.drawString(String(s_state.count), 75, 64);
+
+    d.fillRoundRect(152, 36, 160, 44, 8, mode_col);
+    d.setTextDatum(middle_center);
+    d.setTextSize(2);
+    d.setTextColor(TFT_WHITE, mode_col);
+    d.drawString(s_state.mode, 232, 58);
+
+    d.fillRoundRect(152, 88, 76, 36, 6, 0x2124);
+    d.fillRoundRect(236, 88, 76, 36, 6, 0x1B9F);
+    d.setTextSize(1);
+    d.setTextColor(TFT_WHITE, 0x2124);
+    d.drawString("RESET 0", 190, 106);
+    d.setTextColor(TFT_WHITE, 0x1B9F);
+    d.drawString("LIVE CAM", 274, 106);
+
+    d.drawFastHLine(8, 132, 304, 0x2945);
+    d.setTextDatum(top_left);
+    d.setTextSize(1);
+    for (int i = 0; i < MAX_LOGS; ++i) {
+      d.setTextColor(i == 0 ? TFT_WHITE : 0x8410, 0x0841);
+      d.drawString(s_logs[i][0] ? s_logs[i] : "-", 12, 138 + i * 16);
+    }
+
+    d.fillRect(0, 208, 320, 32, 0x18E3);
+    d.drawFastVLine(106, 208, 32, 0x39E7);
+    d.drawFastVLine(213, 208, 32, 0x39E7);
+    d.setTextDatum(middle_center);
+    d.setTextColor(TFT_WHITE, 0x18E3);
+    d.drawString("MODE", 53, 224);
+    d.drawString("+1 / HOLD -1", 160, 224);
+    d.drawString("CAM / ACK", 267, 224);
   }
-
-  d.fillRect(0, 208, 320, 32, 0x18E3);
-  d.drawFastVLine(106, 208, 32, 0x39E7);
-  d.drawFastVLine(213, 208, 32, 0x39E7);
-  d.setTextDatum(middle_center);
-  d.setTextColor(TFT_WHITE, 0x18E3);
-  d.drawString("MODE", 53, 224);
-  d.drawString("+1 / HOLD -1", 160, 224);
-  d.drawString("CAM / ACK", 267, 224);
   d.endWrite();
 }
 
@@ -455,36 +564,79 @@ void handleTouchButtons() {
   }
   if (!t.wasClicked()) return;
 
+  int w = M5.Display.width();
+  int h = M5.Display.height();
+  if (t.x < 0 || t.x >= w || t.y < 0 || t.y >= h) return;
+
   if (s_live_cam_active || s_snap_view_active) {
     stopCameraView(true);
     return;
   }
 
+  if (s_flash_ticks > 0) {
+    s_flash_ticks = 0;
+    s_vibe_pulses_left = 0;
+    M5.Power.setVibration(0);
+    g_audio.stop();
+    s_ui_dirty = true;
+    return;
+  }
+
+  bool portrait = h > w;
   if (s_checklist_active) {
-    if (t.y >= 196) {
+    int ack_y = portrait ? 270 : 196;
+    if (t.y >= ack_y) {
       s_checklist_active = false;
       s_ui_dirty = true;
     }
     return;
   }
 
-  if (t.y >= 88 && t.y <= 124) {
-    if (t.x >= 152 && t.x <= 228) {
-      sendCmdToDoor("ADJ_CNT", "0");
-      pushLog("LOCAL RESET 0");
-      s_ui_dirty = true;
-    } else if (t.x >= 236 && t.x <= 312) {
-      startLiveCam();
-    }
-  } else if (t.y >= 200) {
-    if (t.x < 107) {
+  if (portrait) {
+    if (t.y >= 36 && t.y <= 124 && t.x >= 124 && t.x <= 232) {
       cycleMode();
-    } else if (t.x <= 213) {
-      sendCmdToDoor("ADJ_CNT", "+1");
-      pushLog("LOCAL +1");
-      s_ui_dirty = true;
-    } else {
-      startLiveCam();
+    } else if (t.y >= 132 && t.y <= 170) {
+      if (t.x >= 8 && t.x <= 116) {
+        sendCmdToDoor("ADJ_CNT", "0");
+        pushLog("LOCAL RESET 0");
+        s_ui_dirty = true;
+      } else if (t.x >= 124 && t.x <= 232) {
+        startLiveCam();
+      }
+    } else if (t.y >= 280) {
+      int col1 = w / 3;
+      int col2 = (w * 2) / 3;
+      if (t.x < col1) {
+        cycleMode();
+      } else if (t.x < col2) {
+        sendCmdToDoor("ADJ_CNT", "+1");
+        pushLog("LOCAL +1");
+        s_ui_dirty = true;
+      } else {
+        startLiveCam();
+      }
+    }
+  } else {
+    if (t.y >= 36 && t.y <= 80 && t.x >= 152 && t.x <= 312) {
+      cycleMode();
+    } else if (t.y >= 88 && t.y <= 124) {
+      if (t.x >= 152 && t.x <= 228) {
+        sendCmdToDoor("ADJ_CNT", "0");
+        pushLog("LOCAL RESET 0");
+        s_ui_dirty = true;
+      } else if (t.x >= 236 && t.x <= 312) {
+        startLiveCam();
+      }
+    } else if (t.y >= 200) {
+      if (t.x < 107) {
+        cycleMode();
+      } else if (t.x <= 213) {
+        sendCmdToDoor("ADJ_CNT", "+1");
+        pushLog("LOCAL +1");
+        s_ui_dirty = true;
+      } else {
+        startLiveCam();
+      }
     }
   }
 }
@@ -514,6 +666,20 @@ void guardRoleLoop() {
     s_vibe_until = now + 180;
     s_next_vibe_ms = now + 320;
     s_vibe_pulses_left--;
+  }
+
+  bool vibe_busy = s_vibe_until > 0 || s_vibe_pulses_left > 0;
+  if (g_auto_rotate.update(vibe_busy)) {
+    wakeScreen();
+    if (s_live_cam_active || s_snap_view_active) {
+      s_cam_chrome_drawn = false;
+      drawCameraChrome(s_snap_view_active);
+      if (s_last_jpg_len > 100 && s_jpg_buf) {
+        drawJpgCentered(s_last_jpg_len);
+      }
+    } else {
+      s_ui_dirty = true;
+    }
   }
 
   if (s_snap_view_active && now >= s_snap_view_until) {
@@ -558,7 +724,11 @@ void guardRoleLoop() {
     wakeScreen();
   }
 
-  if (M5.BtnA.wasClicked()) {
+  auto& btn_left = g_auto_rotate.isUpsideDown() ? M5.BtnC : M5.BtnA;
+  auto& btn_mid = M5.BtnB;
+  auto& btn_right = g_auto_rotate.isUpsideDown() ? M5.BtnA : M5.BtnC;
+
+  if (btn_left.wasClicked()) {
     if (s_live_cam_active || s_snap_view_active) {
       stopCameraView(true);
     }
@@ -566,13 +736,13 @@ void guardRoleLoop() {
     cycleMode();
   }
 
-  if (M5.BtnB.pressedFor(750) && !s_btnb_hold_handled) {
+  if (btn_mid.pressedFor(750) && !s_btnb_hold_handled) {
     s_btnb_hold_handled = true;
     sendCmdToDoor("ADJ_CNT", "-1");
     pushLog("LOCAL -1");
     s_ui_dirty = true;
   }
-  if (M5.BtnB.wasReleased()) {
+  if (btn_mid.wasReleased()) {
     if (!s_btnb_hold_handled) {
       sendCmdToDoor("ADJ_CNT", "+1");
       pushLog("LOCAL +1");
@@ -581,7 +751,7 @@ void guardRoleLoop() {
     s_btnb_hold_handled = false;
   }
 
-  if (M5.BtnC.wasClicked()) {
+  if (btn_right.wasClicked()) {
     s_flash_ticks = 0;
     s_vibe_pulses_left = 0;
     M5.Power.setVibration(0);
